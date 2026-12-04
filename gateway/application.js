@@ -3,6 +3,9 @@ import { dirname, resolve } from 'node:path';
 import { connect } from '../ledger/database.js';
 import { listHolding, releasedMaterials, verifyLedger, watermarkAudit } from '../ledger/inspection.js';
 import { createSeal, verifyReceipt } from '../ledger/receipt.js';
+import {
+  auditDisclosures, listDisclosures, openDisclosureSealFor, registerNotice, issueExcerpt
+} from '../ledger/disclosure.js';
 import { buildTrust } from '../trust/registry.js';
 import { demand, parseJson, safeNum, shape, text } from '../wire/value.js';
 import { readReceipt, receive, reviewHeld } from './ingress.js';
@@ -18,7 +21,7 @@ function readLocal(path, max) {
 export function loadConfig(path) {
   const absolute = resolve(path);
   const settings = parseJson(readLocal(absolute, 384_000));
-  shape(settings, ['trust', 'database', 'sealKey', 'tls'], ['port']);
+  shape(settings, ['trust', 'database', 'sealKey', 'tls'], ['port', 'disclosureKey']);
   shape(settings.tls, ['key', 'cert', 'ca']);
   const base = dirname(absolute);
   function file(relative) {
@@ -30,6 +33,11 @@ export function loadConfig(path) {
     port: settings.port === undefined ? 7443 : safeNum(settings.port, '端口', 0, 65535),
     signingMaterial() {
       return readLocal(file(settings.sealKey), 8192);
+    },
+    disclosureSigningMaterial() {
+      demand(typeof settings.disclosureKey === 'string', 'disclosure_key_absent',
+        '配置缺少 disclosureKey，无法签发披露摘录');
+      return readLocal(file(settings.disclosureKey), 8192);
     },
     tls() {
       return {
@@ -48,6 +56,11 @@ export function openGateway(settings, now = () => new Date().toISOString()) {
   function seal() {
     cachedSeal ??= createSeal(settings.signingMaterial(), trust.seal, trust.localStation);
     return cachedSeal;
+  }
+  let cachedDisclosureSeal;
+  function disclosureSeal() {
+    cachedDisclosureSeal ??= openDisclosureSealFor(settings, trust);
+    return cachedDisclosureSeal;
   }
   return {
     assertReady() {
@@ -76,6 +89,19 @@ export function openGateway(settings, now = () => new Date().toISOString()) {
     },
     auditStream(from, streamId, filters = {}) {
       return watermarkAudit(db, trust, from, streamId, filters);
+    },
+    disclose(audience, from, streamId, id) {
+      return issueExcerpt(db, trust, disclosureSeal(),
+        { audience, from, stream: streamId, id }, now());
+    },
+    disclosureList() {
+      return listDisclosures(db);
+    },
+    disclosureNotice(excerptId, kind, reason) {
+      return registerNotice(db, trust, disclosureSeal(), excerptId, kind, reason, now());
+    },
+    disclosureAudit() {
+      return auditDisclosures(db, trust);
     },
     verifySignature(proof) {
       return verifyReceipt(proof, trust.seal);

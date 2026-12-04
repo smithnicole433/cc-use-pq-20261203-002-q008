@@ -65,7 +65,7 @@ export function localAuthority(dir) {
   };
 }
 
-export function registry(certs, factory, mediation, seal) {
+export function registry(certs, factory, mediation, seal, disclosure = null) {
   function station(id, tlsCertificate, messageKey) {
     return {
       id,
@@ -88,6 +88,33 @@ export function registry(certs, factory, mediation, seal) {
       { from: 'factory', stream: 'identity', maxAhead: 3, mediaTypes: ['text/plain'] },
       { from: 'mediation', stream: 'design', maxAhead: 5, mediaTypes: ['text/plain'] }
     ],
-    receiptSeal: { id: 'receipt-seal', publicKey: seal.publicPem }
+    receiptSeal: { id: 'receipt-seal', publicKey: seal.publicPem },
+    ...(disclosure ? { disclosure } : {})
+  };
+}
+
+// 两个跨区审务核验方，范围不同：
+// coop-north 只获授权 factory/design 的正式交付件，可看标准来源事实；
+// coop-south 只获授权 mediation/design 的两件材料（其中一件保持待审核，
+// 用于证明“授权范围”与“实际放行”是两道独立闸门），且只给核心事实。
+export function disclosureTrust(disclosureKeys) {
+  return {
+    seal: { id: 'disclosure-seal', publicKey: disclosureKeys.publicPem },
+    verifiers: [
+      {
+        id: 'coop-north',
+        label: '北区跨区审务核验站',
+        grants: [
+          { from: 'factory', stream: 'design', materials: ['formal-release'], profile: 'origin' }
+        ]
+      },
+      {
+        id: 'coop-south',
+        label: '南区跨区审务核验站',
+        grants: [
+          { from: 'mediation', stream: 'design', materials: ['clear-head', 'pending-review'], profile: 'core' }
+        ]
+      }
+    ]
   };
 }

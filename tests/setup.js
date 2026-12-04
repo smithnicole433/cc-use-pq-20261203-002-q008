@@ -17,16 +17,19 @@ export const fakePins = {
   mediation: { pin: 'a'.repeat(64) }
 };
 
-export function fixture(t, actualTls = false) {
+export function fixture(t, actualTls = false, disclosure = null, disclosurePrivatePem = null) {
   const dir = mkdtempSync(join(tmpdir(), 'custody-case-'));
   const pins = actualTls ? localAuthority(dir) : fakePins;
   const factory = sampleKeys();
   const mediation = sampleKeys();
   const seal = sampleKeys();
-  const trust = registry(pins, factory, mediation, seal);
+  const trust = registry(pins, factory, mediation, seal, disclosure);
   const database = join(dir, 'receiving.sqlite');
   let clock = now;
-  const settings = { trust, database, signingMaterial: () => seal.privatePem };
+  const settings = {
+    trust, database, signingMaterial: () => seal.privatePem,
+    ...(disclosurePrivatePem ? { disclosureSigningMaterial: () => disclosurePrivatePem } : {})
+  };
   let receiver = openGateway(settings, () => clock);
   const senders = new Map();
   const servers = [];
@@ -42,7 +45,7 @@ export function fixture(t, actualTls = false) {
   });
 
   return {
-    dir, settings, pins, factory, mediation, seal,
+    dir, settings, pins, factory, mediation, seal, disclosure,
     get gateway() {
       return receiver;
     },

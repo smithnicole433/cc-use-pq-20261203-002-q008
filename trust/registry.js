@@ -1,6 +1,7 @@
 import { createPublicKey, verify } from 'node:crypto';
 import { MEDIA_TYPES } from '../wire/envelope.js';
 import { canonical, demand, distinct, hashText, instant, label, safeNum, sha, shape } from '../wire/value.js';
+import { buildDisclosure, disclosureFingerprint } from './disclosure.js';
 
 function publicSigner(pem) {
   demand(typeof pem === 'string' && pem.length <= 2048 && pem.startsWith('-----BEGIN PUBLIC KEY-----'),
@@ -42,7 +43,8 @@ function nameFor(from, stream) {
 }
 
 export function buildTrust(raw) {
-  shape(raw, ['localStation', 'maxAgeSeconds', 'futureSeconds', 'stations', 'routes', 'receiptSeal']);
+  shape(raw, ['localStation', 'maxAgeSeconds', 'futureSeconds', 'stations', 'routes', 'receiptSeal'],
+    ['disclosure']);
   const localStation = label(raw.localStation, '接收站');
   const freshness = safeNum(raw.maxAgeSeconds, '接收窗口秒数', 1, 604800) * 1000;
   const future = safeNum(raw.futureSeconds, '可容忍时钟偏差秒数', 0, 300) * 1000;
@@ -86,6 +88,9 @@ export function buildTrust(raw) {
   const sealKey = publicSigner(raw.receiptSeal.publicKey);
   const sealHash = sha(sealKey.export({ type: 'spki', format: 'der' }));
   demand(!knownKeys.has(sealHash), 'shared_receipt_key', '回执与来件应采用不同密钥');
+  const disclosure = buildDisclosure(raw.disclosure, {
+    routes, messageKeyHashes: knownKeys, receiptSealHash: sealHash
+  });
   const fingerprint = sha(canonical({
     localStation,
     freshness,
@@ -99,12 +104,14 @@ export function buildTrust(raw) {
     })).sort((a, b) => a.id.localeCompare(b.id)),
     routes: [...routes.values()].sort((a, b) => a.key.localeCompare(b.key)),
     sealId,
-    sealHash
+    sealHash,
+    disclosure: disclosureFingerprint(disclosure)
   }));
   return {
     localStation,
     fingerprint,
     seal: { id: sealId, key: sealKey },
+    disclosure,
     route(from, stream) {
       const found = routes.get(nameFor(from, stream));
       demand(found, 'route_unknown', '传输流未登记', 403);

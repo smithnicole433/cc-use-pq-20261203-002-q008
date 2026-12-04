@@ -4,7 +4,7 @@
 
 ## 验证和运行
 
-固定 Node.js 22.23.4，无第三方 npm 包。合成 X.509 证书由本地 OpenSSL 生成，报文与回执使用 Node 内置密码库。执行 `npm test`、`npm run build` 和 `npm run acceptance` 可验证受控的站间通信、隔离处置、按序放行与签收。
+固定 Node.js 22.23.4，无第三方 npm 包。合成 X.509 证书由本地 OpenSSL 生成，报文与回执使用 Node 内置密码库。执行 `npm test`、`npm run build`、`npm run acceptance` 和 `npm run disclosure` 可验证受控的站间通信、隔离处置、按序放行与签收，以及跨区最小披露摘录的签发、离线核验和状态更新。`npm run check` 依次执行上述全部检查。
 
 `npm start` 和 `node bin/gateway.js --help` 显示命令。接收端使用 `node bin/gateway.js serve` 后跟本地配置文件路径。配置包含 `trust`、`database`、`sealKey`、`tls`，可选 `port`，默认 7443。附件文件路径相对配置目录。服务端 TLS 的 `key`、`cert`、`ca` 分别指定服务私钥、服务证书和信任 CA 文件。授予能够读取本地配置与材料目录的服务账户所需的文件权限，并将私钥和数据库留在受控主机。
 
@@ -26,3 +26,60 @@
 以受信任的本地服务账户运行 CLI。使用 `holdings` 查询隔离声明，`review` 读取包含 `id`、`digest`、`decision`、`operator`、`reason` 的处置记录，`decision` 可为 release 或 deny。复核需匹配当前隔离条目和原签发摘要。重复提交同一处置可以取回原回执。
 
 `export` 输出已经放行、正文及印鉴都通过检查的材料。导出返回下一页所用的签收序号。材料正文以 Base64 输出，不接收对端提供的文件名或路径。`audit` 核对回执链与原签发证据，`audit-stream` 核对每条传输流的连续处置和水位。输出包括已检查的范围和问题，发现完整性问题时退出码为 2。分页核验可在受信任的本地数据库内定位异常，另行保管真实的对外签收凭据才能比对数据库尾部是否被截断。
+
+## 跨区审务最小披露摘录
+
+跨区合作方通常只需要确认“某一件材料曾被本接收站正式放行、当前是否仍在供核验范围”。原回执位于全局签收链上，声明含前一条摘要、全局序号和经办/拦截细节；直接发送整条链会交出其他传输流的活动，删字段又会破坏回执签名。为此网关在原签收链之外增加独立的**最小披露摘录**协议：摘录只含外部核验方编号（受众）、被证明材料的 SHA-256 摘要、签发站与正式放行事实（时间），由独立的**披露印鉴**（Ed25519，与报文密钥、回执印鉴均不同）签名；外部核验方仅凭披露印鉴公钥即可离线验证，不访问网关数据库、配置或其他回执。原签收链、`audit` 与发送端旧回执核验路径完全不变。
+
+披露目录是信任目录的可选 `disclosure` 段，其语义随信任目录指纹首次绑定接收库，调整授权语义后打开既有库会报 `trust_binding_changed`；仅调整列表顺序不改变绑定。配置结构：
+
+```json
+"disclosure": {
+  "seal": { "id": "disclosure-seal", "publicKey": "-----BEGIN PUBLIC KEY-----..." },
+  "verifiers": [
+    {
+      "id": "coop-north",
+      "label": "北区跨区审务核验站",
+      "grants": [
+        { "from": "factory", "stream": "design", "materials": ["formal-release"], "profile": "origin" }
+      ]
+    },
+    {
+      "id": "coop-south",
+      "label": "南区跨区审务核验站",
+      "grants": [
+        { "from": "mediation", "stream": "design", "materials": ["clear-head", "pending-review"], "profile": "core" }
+      ]
+    }
+  ]
+}
+```
+
+每个授权精确到 `from/stream/materials` 材料清单；`profile` 取 `core`（仅签发站、受众、时间、材料 `payloadDigest`、`released` 事实）或 `origin`（追加 `origin: { from, stream, materialId, messageDigest }` 来源定位）。配置文件顶层另用 `disclosureKey` 指向披露印鉴私钥（与 `sealKey` 回执私钥分开保管）。授权引用的路由必须已登记，披露印鉴不得与报文或回执密钥复用。
+
+签发与登记命令（均以受信任本地服务账户运行，参数顺序见 `node bin/gateway.js --help`）：
+
+- `gateway disclose 配置 核验方 来源站 传输流 材料编号`：返回摘录工件 `{ statement, digest, signature }`（标准输出 JSON）。签发依次通过核验方登记、受众对该材料的精确授权、材料状态必须为 `released`、放行回执印鉴与绑定校验；`held`/`buffered`/`denied`/`frozen` 材料一律返回 `disclosure_not_released`，越权返回 `disclosure_scope_denied`，未登记核验方返回 `verifier_unknown`。授权检查先于材料存在性，不向未授权方泄露材料是否存在。
+- `gateway disclosures 配置`：内部审计名册，列出每份摘录的 `excerptId`、受众、事实范围、`route`、材料编号、对应的原签收 `receiptIndex/receiptDigest`、签发时间、更正链 `corrects` 与最新状态。两个合作站的摘录各自独立，审计员可据此核对每份凭据对应哪一件材料，无需在外部方之间复制凭据。
+- `gateway disclosure-notice 配置 摘录编号 reaffirm|correct|withdraw [说明]`：登记正式状态更新并返回签名状态工件。`reaffirm` 确认当前仍有效；`withdraw` 撤回披露，旧摘录仅保留历史证明力；`correct` 在同一授权范围内换发更正版摘录（新 `excerptId`，事实锚点不变，行内 `corrects` 指回旧摘录），更正通知同时携带并签名封装更正版摘录。
+- `gateway disclosure-audit 配置`：复核全部摘录与状态工件的签名、摘要、受众、与原放行回执/材料的绑定以及更正链，输出 `{ excerpts, notices, issues }`，有问题时退出码 2。
+
+外部核验方使用离线工具（只读取传入的摘录、状态文件和公钥，不读配置/数据库、不联网；其依赖闭包只有 Node 内置密码库与协议校验模块）：
+
+```
+node bin/verify-disclosure.js --excerpt 摘录.json --key disclosure-public.pem \
+  --audience coop-north [--status 状态更新.json ...]
+```
+
+判定结果 `verdict` 与退出码：
+
+| 判定 | 含义 | 退出码 |
+| --- | --- | --- |
+| `current` | 摘录签名/摘要有效且受众匹配，手上最新的已链接正式更新为 `reaffirm` | 0 |
+| `historical` | 摘录真实，但最新链接更新为 `correct`（附可验证更正版）或 `withdraw`：旧摘录只是历史有效 | 0 |
+| `indeterminate` | 没有状态更新，或更新签名/摘要失败、目标摘录或受众不匹配、更正版缺失、最新更新互相冲突：证据不足以判断 | 3 |
+| `invalid` | 摘录本身结构、签名、摘要不合格，或 `--audience` 与摘录受众不一致、公钥不匹配 | 2 |
+
+状态更新按 `target.excerptId` 与 `target.digest`（摘录规范声明的 SHA-256）绑定到具体摘录，并校验更新自身受众；多份更新以登记时间最新者为准，同一时刻出现互斥类型判为冲突。核验方应把收到的工件与披露印鉴公钥保存在本方受控目录；公钥由网关侧带外分发，摘录/更新按受众分别送达。
+
+`npm run disclosure` 运行 `samples/disclosure-acceptance.js`：在临时目录用本地 OpenSSL 生成双站 mTLS 证书与三套 Ed25519 密钥，启动真实网关，经两条独立流办理 `factory/design` 的正式交付（回执 1）与 `mediation/design` 的已交付件（回执 2）及一件 `review-required` 待审核件（held，回执 3，拒绝出证）；分别为 `coop-north`（origin 范围）和 `coop-south`（core 范围）签发摘录，演示确认、更正（含更正版再确认）、撤回、篡改更新、跨受众与错公钥等离线判定，并逐字段断言任一方工件不含其他站点的签收号、摘要、材料编号与内部审核记录，最后核对审计名册、披露审计与原签收链审计（`issues: []`、尾端 3）以及发送端旧回执命令。

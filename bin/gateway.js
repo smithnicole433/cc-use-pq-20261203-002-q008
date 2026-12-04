@@ -12,7 +12,11 @@ const instructions = {
     'review 配置文件 来源站 传输流 处置文件',
     'export 配置文件 来源站 传输流 [起始回执号] [页大小]',
     'audit 配置文件 [起始回执号] [页大小]',
-    'audit-stream 配置文件 来源站 传输流 [起始序号] [页大小]'
+    'audit-stream 配置文件 来源站 传输流 [起始序号] [页大小]',
+    'disclose 配置文件 核验方 来源站 传输流 材料编号',
+    'disclosures 配置文件',
+    'disclosure-notice 配置文件 摘录编号 reaffirm|correct|withdraw [状态说明]',
+    'disclosure-audit 配置文件'
   ]
 };
 
@@ -46,6 +50,27 @@ function reviewFile(file) {
 function runAction(api, action, args) {
   if (action === 'audit') {
     return api.audit(filters(args));
+  }
+  if (action === 'disclose') {
+    const [audience, source, route, id] = args;
+    demand(audience && source && route && id, 'arguments',
+      '用法：disclose 配置文件 核验方 来源站 传输流 材料编号');
+    return api.disclose(audience, source, route, id);
+  }
+  if (action === 'disclosures') {
+    demand(args.length === 0, 'arguments', 'disclosures 不需要额外参数');
+    return api.disclosureList();
+  }
+  if (action === 'disclosure-notice') {
+    const [excerptId, kind, ...rest] = args;
+    demand(excerptId && kind, 'arguments',
+      '用法：disclosure-notice 配置文件 摘录编号 reaffirm|correct|withdraw [状态说明]');
+    const reason = rest.join(' ').trim() || '网关登记的披露状态更新';
+    return api.disclosureNotice(excerptId, kind, reason);
+  }
+  if (action === 'disclosure-audit') {
+    demand(args.length === 0, 'arguments', 'disclosure-audit 不需要额外参数');
+    return api.disclosureAudit();
   }
   const [source, route, ...rest] = args;
   demand(source && route, 'arguments', '需要指定来源站和传输流');

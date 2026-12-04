@@ -52,17 +52,60 @@ CREATE TABLE signed_receipts (
 CREATE INDEX receipts_by_packet ON signed_receipts(route, id, idx);
 `;
 
+// 最小披露摘录与正式状态更新独立成表：只保存对外工件及其内部绑定，
+// 不改动全局签收链；摘录可经披露印鉴离线验证，审计员凭这些绑定核对归属。
+const DISCLOSURE_SCHEMA = `
+CREATE TABLE disclosure_excerpts (
+  excerpt_id TEXT PRIMARY KEY,
+  audience TEXT NOT NULL,
+  profile TEXT NOT NULL CHECK (profile IN ('core','origin')),
+  route TEXT NOT NULL REFERENCES streams(route),
+  material_id TEXT NOT NULL,
+  receipt_idx INTEGER NOT NULL,
+  receipt_digest TEXT NOT NULL,
+  payload_digest TEXT NOT NULL,
+  message_digest TEXT NOT NULL,
+  statement_json TEXT NOT NULL,
+  digest TEXT NOT NULL UNIQUE,
+  signature TEXT NOT NULL,
+  seal TEXT NOT NULL,
+  issued_at TEXT NOT NULL,
+  corrects TEXT
+) STRICT;
+CREATE INDEX disclosure_excerpt_by_subject ON disclosure_excerpts(route, material_id);
+CREATE INDEX disclosure_excerpt_by_audience ON disclosure_excerpts(audience);
+
+CREATE TABLE disclosure_notices (
+  notice_id TEXT PRIMARY KEY,
+  excerpt_id TEXT NOT NULL REFERENCES disclosure_excerpts(excerpt_id),
+  audience TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('reaffirm','correct','withdraw')),
+  issued_at TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  statement_json TEXT NOT NULL,
+  digest TEXT NOT NULL UNIQUE,
+  signature TEXT NOT NULL,
+  seal TEXT NOT NULL,
+  replacement_id TEXT
+) STRICT;
+CREATE INDEX disclosure_notice_by_excerpt ON disclosure_notices(excerpt_id);
+`;
+
 export function connect(file, fingerprint) {
   const sqlite = new DatabaseSync(file);
   try {
     sqlite.exec('PRAGMA busy_timeout=4000; PRAGMA foreign_keys=ON;');
     sqlite.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;');
     const version = sqlite.prepare('PRAGMA user_version').get().user_version;
-    demand(version === 0 || version === 1, 'unsupported_store', '不支持的传输库版本', 500);
+    demand(version === 0 || version === 1 || version === 2, 'unsupported_store', '不支持的传输库版本', 500);
     if (version === 0) {
       sqlite.exec(SCHEMA);
       sqlite.prepare('INSERT INTO bindings(id,fingerprint) VALUES(1,?)').run(fingerprint);
       sqlite.exec('PRAGMA user_version=1');
+    }
+    if (version < 2) {
+      sqlite.exec(DISCLOSURE_SCHEMA);
+      sqlite.exec('PRAGMA user_version=2');
     }
     const binding = sqlite.prepare('SELECT fingerprint FROM bindings WHERE id=1').get();
     demand(binding?.fingerprint === fingerprint, 'trust_binding_changed',
